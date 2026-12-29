@@ -4,6 +4,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { useConnections } from "../composables/useConnections";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { ask } from "@tauri-apps/plugin-dialog";
 
 const props = defineProps<{
   connectionId: string;
@@ -28,6 +30,27 @@ let unsubOutput: (() => void) | null = null;
 let unsubClose: (() => void) | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
+// Ctrl+V：读系统剪贴板并粘贴。多行内容需二次确认（会直接执行）
+async function pasteFromClipboard(t: Terminal) {
+  let text = "";
+  try {
+    text = await readText();
+  } catch {
+    return; // 剪贴板不可读或非文本
+  }
+  if (!text) return;
+
+  const lines = text.replace(/\r\n|\r/g, "\n").split("\n").filter((l) => l.length > 0).length;
+  if (lines > 1) {
+    const ok = await ask(`粘贴 ${lines} 行内容？多行内容将被终端执行。`, {
+      title: "粘贴确认",
+      kind: "warning",
+    });
+    if (!ok) return;
+  }
+  t.paste(text);
+}
+
 function initTerminal() {
   if (!terminalRef.value) return;
 
@@ -50,6 +73,32 @@ function initTerminal() {
     fontSize: 14,
     cursorBlink: true,
     scrollback: 10000,
+  });
+
+  // Ctrl+C：有选中复制并取消选中，无选中发送中断信号（\x03）
+  // Ctrl+V：WebView2 不派发 paste 事件，改为主动读剪贴板后 terminal.paste()
+  const t = terminal;
+  t.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey) return true;
+
+    if (e.key === "c") {
+      if (!t.hasSelection()) return true; // 无选中，xterm 默认发送 \x03（中断）
+      const selected = t.getSelection();
+      if (selected) {
+        navigator.clipboard.writeText(selected).catch(() => {});
+      }
+      t.clearSelection();
+      e.preventDefault();
+      return false; // 已复制，不发送 \x03 中断
+    }
+
+    if (e.key === "v") {
+      e.preventDefault();
+      void pasteFromClipboard(t);
+      return false;
+    }
+
+    return true;
   });
 
   fitAddon = new FitAddon();
